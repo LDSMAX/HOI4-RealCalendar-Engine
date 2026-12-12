@@ -1,0 +1,31 @@
+# Build outputs
+build/
+runtime_probe/build/
+
+# Native and compiler artifacts
+*.dll
+*.exe
+*.lib
+*.a
+*.obj
+*.o
+*.pdb
+*.ilk
+
+# Local runtime files
+*.log
+*.dmp
+imgui.ini
+console_history.txt
+hoirc_enable_leap.flag
+hoirc_enable_paused_scan.flag
+
+# Large generated reverse-engineering artifacts
+docs/full_disasm.txt
+docs/generated/
+
+# Editor and OS files
+.vs/
+.vscode/
+Thumbs.db
+Desktop.ini

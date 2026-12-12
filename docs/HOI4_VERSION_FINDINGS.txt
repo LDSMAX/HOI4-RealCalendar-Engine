@@ -1,0 +1,48 @@
+HOI4 Real Calendar Engine - Offline Findings
+
+Target binary: D:\Steam\steamapps\common\Hearts of Iron IV\hoi4.exe
+HOI4 version: Operation Postern v1.20.2.0.25c1
+Steam build: 27269202
+Binary size: 56600184 bytes
+Binary SHA-256: 7C0BE4EABF7DFF4B9F0196850587325668F383180AE27A6D50623CE307683ECF
+
+Confirmed symbols:
+- Hourly tick on: file 0x27A9E50, RVA 0x27AB650
+- CGregorianDate: file 0x31EB41C
+- CDate@@: file 0x31EB444
+- CHourlyTickCommand: file 0x32FC96C and 0x32FC9AE
+
+Confirmed candidate function:
+- RVA 0x1F3890
+- .pdata end RVA 0x1F51A8
+- The function references "Hourly tick on " from address RVA 0x1F3E59
+- Day-of-month getter RVA: 0x17F710
+- Month-index getter RVA: 0x17FAA0
+
+Observed runtime behavior:
+- 1936.2.28 is followed directly by 1936.3.1
+- No visible 1936.2.29 state was observed
+
+Unresolved engine internals:
+- Gregorian date object address
+- Year field offset
+- Month field offset
+- Day field offset
+- Hour field offset
+- Month-end rollover function
+- UI date formatter
+- Script date comparison implementation
+- Save/load date serialization
+- Multiplayer date synchronization behavior
+
+Current status:
+- Public Hook framework source collected
+- Offline calendar state machine built
+- Offline PE symbol report built
+- No runtime injection implemented
+- No hoi4.exe modification performed
+- No engine memory write implementation performed
+
+Safety conclusion:
+- The project is feasible only after date object offsets and rollover functions are confirmed.
+- Blind memory writes would risk crashes, corrupted saves, desynchronization, or checksum mismatches.
