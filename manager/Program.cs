@@ -42,6 +42,23 @@ internal static class Program
     private static int Manage(Options options, ProfileStore store)
     {
         var context = ResolveProfile(options, store, saveCandidate: true);
+        if (string.Equals(context.Profile.Status, "candidate",
+                          StringComparison.OrdinalIgnoreCase))
+        {
+            var existingLog = Path.Combine(
+                context.GameRoot, "hoi4_real_calendar_probe.log");
+            var existingVerification = ProbeLogAnalyzer.Analyze(
+                existingLog, context.Profile, out var existingMessage);
+            if (existingVerification is not null)
+            {
+                context.Profile.Status = "verified";
+                context.Profile.Verification = existingVerification;
+                store.SaveLocal(context.Profile);
+                Console.WriteLine(
+                    "Existing runtime log passed; candidate promoted before launch: " +
+                    existingMessage);
+            }
+        }
         PrintProfile(context.Profile, context.Validated);
         RuntimeInstaller.Install(
             store.RepositoryRoot,

@@ -394,8 +394,10 @@ internal static class ProbeLogAnalyzer
             return null;
         }
         if (lines.Any(line =>
-                line.Contains("sequence_violation",
-                    StringComparison.Ordinal)))
+                Regex.IsMatch(
+                    line,
+                    @"\bsequence_violation sample=\d+",
+                    RegexOptions.CultureInvariant)))
         {
             message = "probe reported an hourly sequence violation";
             return null;
