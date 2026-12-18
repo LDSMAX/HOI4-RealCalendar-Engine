@@ -3,10 +3,16 @@
 
 #include <array>
 #include <atomic>
+#include <cerrno>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <cwchar>
+#include <string>
+#include <utility>
+#include <vector>
 
 #include "real_calendar.h"
 
@@ -61,8 +67,48 @@ constexpr std::array<std::uint8_t, 14> kMonthIndexPrologue = {
     0x2A, 0x81, 0xEA, 0xC0, 0x55, 0x9C, 0x02,
 };
 
+constexpr std::size_t kMaxPatchLength = 32;
+constexpr std::size_t kGetterPrologueLength = 14;
+constexpr std::size_t kMaxProfileBytes = 64 * 1024;
+constexpr std::size_t kMaxGameStateReadSize = 0x1000;
 constexpr std::size_t kMaxSamples = 25000;
 constexpr std::size_t kScanChunkSize = 4 * 1024 * 1024;
+
+enum class ProfileStatus {
+    compiled,
+    verified,
+    candidate,
+};
+
+struct BuildProfile {
+    ProfileStatus status{ProfileStatus::compiled};
+    std::string version{"compiled-default"};
+    std::string sha256{};
+    DWORD image_size{kExpectedImageSize};
+    DWORD pe_checksum{kExpectedChecksum};
+    LONG64 file_size{kExpectedFileSize};
+    std::uint32_t hourly_tick_rva{kExpectedHourlyTickRva};
+    std::uint32_t day_getter_rva{kDayOfMonthFunctionRva};
+    std::uint32_t month_getter_rva{kMonthIndexFunctionRva};
+    std::uint32_t date_object_offset{kDateObjectOffset};
+    std::uint32_t encoded_date_offset{kEncodedDateOffset};
+    std::uint32_t year_offset{kYearOffset};
+    std::uint32_t month_length_offset{kMonthLengthOffset};
+    std::uint32_t day_offset{kDayOffset};
+    std::uint32_t day_year_offset{kDayYearOffset};
+    std::uint32_t month_offset{kMonthOffset};
+    std::uint32_t object_encoded_offset{kObjectEncodedOffset};
+    std::uint32_t game_state_read_size{kGameStateReadSize};
+    std::size_t patch_length{kPatchLength};
+    std::array<std::uint8_t, kMaxPatchLength> hourly_prologue{};
+    std::array<std::uint8_t, kGetterPrologueLength> day_getter_prologue{};
+    std::array<std::uint8_t, kGetterPrologueLength> month_getter_prologue{};
+
+    bool leap_writes_allowed() const {
+        return status == ProfileStatus::compiled ||
+               status == ProfileStatus::verified;
+    }
+};
 
 struct Section {
     char name[9]{};
@@ -117,7 +163,8 @@ HANDLE g_scan_thread = nullptr;
 HourlyTickFn g_original_hourly_tick = nullptr;
 std::uint8_t* g_trampoline = nullptr;
 std::uint8_t* g_hook_target = nullptr;
-std::array<std::uint8_t, kPatchLength> g_original_bytes{};
+std::array<std::uint8_t, kMaxPatchLength> g_original_bytes{};
+BuildProfile g_profile{};
 std::atomic<bool> g_hook_active{false};
 std::atomic<bool> g_sampling_enabled{true};
 std::atomic<bool> g_shutting_down{false};
@@ -216,6 +263,245 @@ void log_line(const char* format, ...) {
     ReleaseSRWLockExclusive(&g_log_lock);
 }
 
+BuildProfile default_build_profile() {
+    BuildProfile profile{};
+    std::memcpy(profile.hourly_prologue.data(), kExpectedPrologue.data(),
+                kExpectedPrologue.size());
+    std::memcpy(profile.day_getter_prologue.data(),
+                kDayOfMonthPrologue.data(), kDayOfMonthPrologue.size());
+    std::memcpy(profile.month_getter_prologue.data(),
+                kMonthIndexPrologue.data(), kMonthIndexPrologue.size());
+    return profile;
+}
+
+std::string trim_ascii(const std::string& value) {
+    std::size_t begin = 0;
+    while (begin < value.size() &&
+           (value[begin] == ' ' || value[begin] == '\t' ||
+            value[begin] == '\r')) {
+        ++begin;
+    }
+    std::size_t end = value.size();
+    while (end > begin &&
+           (value[end - 1] == ' ' || value[end - 1] == '\t' ||
+            value[end - 1] == '\r')) {
+        --end;
+    }
+    return value.substr(begin, end - begin);
+}
+
+bool parse_profile_u64(const std::string& text, std::uint64_t& value) {
+    if (text.empty()) return false;
+    char* end = nullptr;
+    errno = 0;
+    const unsigned long long parsed = std::strtoull(text.c_str(), &end, 0);
+    if (errno != 0 || !end || *end != '\0') return false;
+    value = static_cast<std::uint64_t>(parsed);
+    return true;
+}
+
+bool parse_profile_u32(const std::string& text, std::uint32_t& value) {
+    std::uint64_t parsed = 0;
+    if (!parse_profile_u64(text, parsed) || parsed > UINT32_MAX) return false;
+    value = static_cast<std::uint32_t>(parsed);
+    return true;
+}
+
+bool parse_profile_hex(const std::string& text, std::uint8_t* output,
+                       std::size_t length) {
+    if (text.size() != length * 2) return false;
+    auto nibble = [](char c) -> int {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return -1;
+    };
+    for (std::size_t i = 0; i < length; ++i) {
+        const int high = nibble(text[i * 2]);
+        const int low = nibble(text[i * 2 + 1]);
+        if (high < 0 || low < 0) return false;
+        output[i] = static_cast<std::uint8_t>((high << 4) | low);
+    }
+    return true;
+}
+
+bool valid_build_profile(const BuildProfile& profile, std::string& error) {
+    if (profile.image_size == 0 || profile.image_size > 0x10000000u) {
+        error = "invalid image_size";
+        return false;
+    }
+    if (profile.patch_length < 14 ||
+        profile.patch_length > kMaxPatchLength) {
+        error = "invalid patch_length";
+        return false;
+    }
+    if (profile.hourly_tick_rva == 0 || profile.day_getter_rva == 0 ||
+        profile.month_getter_rva == 0 ||
+        profile.day_getter_rva == profile.month_getter_rva) {
+        error = "invalid function RVA";
+        return false;
+    }
+    if (profile.date_object_offset >= profile.encoded_date_offset ||
+        profile.encoded_date_offset !=
+            profile.date_object_offset + profile.object_encoded_offset ||
+        profile.game_state_read_size <= profile.month_offset ||
+        profile.game_state_read_size > 0x1000) {
+        error = "invalid date structure offsets";
+        return false;
+    }
+    if (profile.game_state_read_size <= profile.year_offset ||
+        profile.game_state_read_size <= profile.month_length_offset ||
+        profile.game_state_read_size <= profile.day_offset ||
+        profile.game_state_read_size <= profile.day_year_offset ||
+        profile.game_state_read_size <= profile.month_offset) {
+        error = "invalid field offsets";
+        return false;
+    }
+    return true;
+}
+
+bool load_build_profile(BuildProfile& profile, std::string& error) {
+    profile = default_build_profile();
+
+    wchar_t host[MAX_PATH * 8]{};
+    const DWORD host_length =
+        GetModuleFileNameW(nullptr, host, static_cast<DWORD>(std::size(host)));
+    if (host_length == 0 || host_length >= std::size(host)) {
+        error = "host path unavailable";
+        return false;
+    }
+    wchar_t* slash = std::wcsrchr(host, L'\\');
+    if (!slash) {
+        error = "host directory unavailable";
+        return false;
+    }
+    *slash = L'\0';
+    const std::wstring profile_path =
+        std::wstring(host) + L"\\.hoirc\\active_profile.ini";
+
+    HANDLE file = CreateFileW(profile_path.c_str(), GENERIC_READ,
+                              FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                              OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        const DWORD last_error = GetLastError();
+        if (last_error == ERROR_FILE_NOT_FOUND ||
+            last_error == ERROR_PATH_NOT_FOUND) {
+            return true;
+        }
+        error = "profile open failed";
+        return false;
+    }
+
+    std::string text(kMaxProfileBytes, '\0');
+    DWORD bytes_read = 0;
+    const BOOL read_ok =
+        ReadFile(file, text.data(), static_cast<DWORD>(text.size()),
+                 &bytes_read, nullptr);
+    CloseHandle(file);
+    if (!read_ok || bytes_read == 0 || bytes_read >= text.size()) {
+        error = "profile read failed";
+        return false;
+    }
+    text.resize(bytes_read);
+
+    std::vector<std::pair<std::string, std::string>> values;
+    std::size_t cursor = 0;
+    while (cursor < text.size()) {
+        std::size_t end = text.find('\n', cursor);
+        if (end == std::string::npos) end = text.size();
+        std::string line = text.substr(cursor, end - cursor);
+        cursor = end + 1;
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        line = trim_ascii(line);
+        if (line.empty() || line[0] == '#' || line[0] == '[') continue;
+        const std::size_t equals = line.find('=');
+        if (equals == std::string::npos) continue;
+        values.emplace_back(
+            trim_ascii(line.substr(0, equals)),
+            trim_ascii(line.substr(equals + 1)));
+    }
+
+    auto get = [&](const char* key) -> std::string {
+        for (const auto& entry : values) {
+            if (entry.first == key) return entry.second;
+        }
+        return {};
+    };
+    auto parse_u32_key = [&](const char* key, std::uint32_t& target) {
+        return parse_profile_u32(get(key), target);
+    };
+
+    std::uint64_t parsed = 0;
+    if (!parse_profile_u64(get("image_size"), parsed) ||
+        parsed > UINT32_MAX) {
+        error = "missing or invalid image_size";
+        return false;
+    }
+    profile.image_size = static_cast<DWORD>(parsed);
+    if (!parse_profile_u64(get("pe_checksum"), parsed) ||
+        parsed > UINT32_MAX) {
+        error = "missing or invalid pe_checksum";
+        return false;
+    }
+    profile.pe_checksum = static_cast<DWORD>(parsed);
+    if (!parse_profile_u64(get("file_size"), parsed)) {
+        error = "missing or invalid file_size";
+        return false;
+    }
+    profile.file_size = static_cast<LONG64>(parsed);
+    if (!parse_profile_u64(get("patch_length"), parsed) ||
+        parsed > kMaxPatchLength) {
+        error = "missing or invalid patch_length";
+        return false;
+    }
+    profile.patch_length = static_cast<std::size_t>(parsed);
+
+    if (!parse_u32_key("hourly_tick_rva", profile.hourly_tick_rva) ||
+        !parse_u32_key("day_getter_rva", profile.day_getter_rva) ||
+        !parse_u32_key("month_getter_rva", profile.month_getter_rva) ||
+        !parse_u32_key("date_object_offset", profile.date_object_offset) ||
+        !parse_u32_key("encoded_date_offset", profile.encoded_date_offset) ||
+        !parse_u32_key("year_offset", profile.year_offset) ||
+        !parse_u32_key("month_length_offset",
+                       profile.month_length_offset) ||
+        !parse_u32_key("day_offset", profile.day_offset) ||
+        !parse_u32_key("day_year_offset", profile.day_year_offset) ||
+        !parse_u32_key("month_offset", profile.month_offset) ||
+        !parse_u32_key("object_encoded_offset",
+                       profile.object_encoded_offset) ||
+        !parse_u32_key("game_state_read_size",
+                       profile.game_state_read_size)) {
+        error = "missing or invalid numeric profile field";
+        return false;
+    }
+    if (!parse_profile_hex(get("hourly_prologue"),
+                           profile.hourly_prologue.data(),
+                           profile.patch_length) ||
+        !parse_profile_hex(get("day_getter_prologue"),
+                           profile.day_getter_prologue.data(),
+                           kGetterPrologueLength) ||
+        !parse_profile_hex(get("month_getter_prologue"),
+                           profile.month_getter_prologue.data(),
+                           kGetterPrologueLength)) {
+        error = "missing or invalid machine-code signature";
+        return false;
+    }
+
+    const std::string status = get("status");
+    if (status == "verified") {
+        profile.status = ProfileStatus::verified;
+    } else if (status == "candidate") {
+        profile.status = ProfileStatus::candidate;
+    } else {
+        error = "missing or invalid profile status";
+        return false;
+    }
+    profile.version = get("version");
+    profile.sha256 = get("sha256");
+    if (!valid_build_profile(profile, error)) return false;
+    return true;
+}
+
 bool host_path(char* path, DWORD capacity) {
     return GetModuleFileNameA(nullptr, path, capacity) != 0;
 }
@@ -284,8 +570,8 @@ bool parse_module(HMODULE module, ModuleInfo& image) {
 }
 
 bool validate_fingerprint(const ModuleInfo& image) {
-    if (image.nt->OptionalHeader.SizeOfImage != kExpectedImageSize ||
-        image.nt->OptionalHeader.CheckSum != kExpectedChecksum) {
+    if (image.nt->OptionalHeader.SizeOfImage != g_profile.image_size ||
+        image.nt->OptionalHeader.CheckSum != g_profile.pe_checksum) {
         return false;
     }
 
@@ -298,7 +584,7 @@ bool validate_fingerprint(const ModuleInfo& image) {
     LARGE_INTEGER size{};
     const BOOL size_ok = GetFileSizeEx(file, &size);
     CloseHandle(file);
-    return size_ok && size.QuadPart == kExpectedFileSize;
+    return size_ok && size.QuadPart == g_profile.file_size;
 }
 
 bool find_bytes(const std::uint8_t* data, std::size_t size,
@@ -375,29 +661,35 @@ bool resolve_hook(const ModuleInfo& image, HookInfo& info) {
             break;
         }
     }
-    if (info.hourly_tick_rva != kExpectedHourlyTickRva) {
+    if (info.hourly_tick_rva != g_profile.hourly_tick_rva) {
         log_line("resolve_failed stage=pdata function_rva=0x%08lX expected=0x%08lX",
-                 info.hourly_tick_rva, kExpectedHourlyTickRva);
+                 info.hourly_tick_rva, g_profile.hourly_tick_rva);
         return false;
     }
 
     const auto* prologue = reinterpret_cast<const std::uint8_t*>(
-        rva_to_ptr(image, info.hourly_tick_rva, kPatchLength));
+        rva_to_ptr(image, info.hourly_tick_rva, g_profile.patch_length));
     if (!prologue) {
         log_line("resolve_failed stage=prologue_address rva=0x%08lX",
                  info.hourly_tick_rva);
         return false;
     }
-    if (std::memcmp(prologue, kExpectedPrologue.data(), kPatchLength) != 0) {
-        log_line(
-            "resolve_failed stage=prologue bytes="
-            "%02X%02X%02X%02X%02X%02X%02X%02X%02X%02X"
-            "%02X%02X%02X%02X%02X%02X%02X%02X%02X%02X%02X",
-            prologue[0], prologue[1], prologue[2], prologue[3], prologue[4],
-            prologue[5], prologue[6], prologue[7], prologue[8], prologue[9],
-            prologue[10], prologue[11], prologue[12], prologue[13],
-            prologue[14], prologue[15], prologue[16], prologue[17],
-            prologue[18], prologue[19], prologue[20]);
+    if (std::memcmp(prologue, g_profile.hourly_prologue.data(),
+                    g_profile.patch_length) != 0) {
+        std::string actual;
+        std::string expected;
+        actual.reserve(g_profile.patch_length * 2);
+        expected.reserve(g_profile.patch_length * 2);
+        for (std::size_t i = 0; i < g_profile.patch_length; ++i) {
+            char digits[3]{};
+            std::snprintf(digits, sizeof(digits), "%02X", prologue[i]);
+            actual += digits;
+            std::snprintf(digits, sizeof(digits), "%02X",
+                          g_profile.hourly_prologue[i]);
+            expected += digits;
+        }
+        log_line("resolve_failed stage=prologue actual=%s expected=%s",
+                 actual.c_str(), expected.c_str());
         return false;
     }
     return true;
@@ -500,14 +792,16 @@ bool decode_current_leap_date(std::uint32_t encoded,
 }
 
 void read_snapshot_fields(const std::uint8_t* base, Snapshot& snapshot) {
-    snapshot.encoded = read_u32(base, kEncodedDateOffset);
+    snapshot.encoded = read_u32(base, g_profile.encoded_date_offset);
     snapshot.object_encoded =
-        read_u32(base, kDateObjectOffset + kObjectEncodedOffset);
-    snapshot.cache_year = read_u32(base, kYearOffset);
-    snapshot.cache_month0 = read_u32(base, kMonthOffset);
-    snapshot.cache_day0 = read_u32(base, kDayOffset);
-    snapshot.cache_day_year = read_u32(base, kDayYearOffset);
-    snapshot.cache_month_length = read_u32(base, kMonthLengthOffset);
+        read_u32(base, g_profile.date_object_offset +
+                           g_profile.object_encoded_offset);
+    snapshot.cache_year = read_u32(base, g_profile.year_offset);
+    snapshot.cache_month0 = read_u32(base, g_profile.month_offset);
+    snapshot.cache_day0 = read_u32(base, g_profile.day_offset);
+    snapshot.cache_day_year = read_u32(base, g_profile.day_year_offset);
+    snapshot.cache_month_length =
+        read_u32(base, g_profile.month_length_offset);
 
     decode_fixed_calendar(snapshot);
     const std::uint32_t expected_month_length =
@@ -545,7 +839,7 @@ void read_snapshot_fields(const std::uint8_t* base, Snapshot& snapshot) {
 
 bool read_snapshot(void* game_state, Snapshot& snapshot) {
     snapshot = {};
-    if (!readable_range(game_state, kGameStateReadSize)) return false;
+    if (!readable_range(game_state, g_profile.game_state_read_size)) return false;
     read_snapshot_fields(static_cast<const std::uint8_t*>(game_state), snapshot);
     return true;
 }
@@ -560,9 +854,9 @@ bool cache_shape_valid(const Snapshot& snapshot) {
 bool candidate_game_state(const ModuleInfo& image, const std::uint8_t* state,
                           Snapshot& snapshot) {
     std::uintptr_t vtable = 0;
-    std::memcpy(&vtable, state + kDateObjectOffset, sizeof(vtable));
+    std::memcpy(&vtable, state + g_profile.date_object_offset, sizeof(vtable));
     const auto image_begin = reinterpret_cast<std::uintptr_t>(image.base);
-    if (vtable < image_begin || vtable >= image_begin + kExpectedImageSize) {
+    if (vtable < image_begin || vtable >= image_begin + g_profile.image_size) {
         return false;
     }
     snapshot = {};
@@ -578,6 +872,7 @@ bool candidate_game_state(const ModuleInfo& image, const std::uint8_t* state,
 std::uint8_t* scan_for_game_state(const ModuleInfo& image) {
     SYSTEM_INFO system{};
     GetNativeSystemInfo(&system);
+    const std::uint32_t state_size = g_profile.game_state_read_size;
 
     auto* chunk = static_cast<std::uint8_t*>(VirtualAlloc(
         nullptr, kScanChunkSize, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
@@ -601,7 +896,7 @@ std::uint8_t* scan_for_game_state(const ModuleInfo& image) {
 
         if (mbi.State == MEM_COMMIT && mbi.Type == MEM_PRIVATE && writable &&
             (mbi.Protect & PAGE_GUARD) == 0 &&
-            mbi.RegionSize >= kGameStateReadSize) {
+            mbi.RegionSize >= state_size) {
             for (std::uintptr_t chunk_begin = region_begin;
                  chunk_begin < region_end;
                  chunk_begin += kScanChunkSize) {
@@ -621,12 +916,16 @@ std::uint8_t* scan_for_game_state(const ModuleInfo& image) {
                     std::uint32_t year = 0;
                     std::memcpy(&year, chunk + offset, sizeof(year));
                     if (year < 1 || year > 3000) continue;
-                    if (offset < kYearOffset - kEncodedDateOffset) continue;
+                    if (offset < g_profile.year_offset -
+                                     g_profile.encoded_date_offset) {
+                        continue;
+                    }
 
                     std::uint32_t nearby_encoded = 0;
                     std::memcpy(&nearby_encoded,
                                 chunk + offset -
-                                    (kYearOffset - kEncodedDateOffset),
+                                    (g_profile.year_offset -
+                                     g_profile.encoded_date_offset),
                                 sizeof(nearby_encoded));
                     if (nearby_encoded < kDivisionBias5000Years ||
                         nearby_encoded >
@@ -634,50 +933,62 @@ std::uint8_t* scan_for_game_state(const ModuleInfo& image) {
                         continue;
                     }
 
-                    if (offset < kYearOffset - kDateObjectOffset) continue;
+                    if (offset < g_profile.year_offset -
+                                     g_profile.date_object_offset) {
+                        continue;
+                    }
                     std::uintptr_t nearby_vtable = 0;
                     std::memcpy(&nearby_vtable,
                                 chunk + offset -
-                                    (kYearOffset - kDateObjectOffset),
+                                    (g_profile.year_offset -
+                                     g_profile.date_object_offset),
                                 sizeof(nearby_vtable));
                     const auto nearby_image_begin =
                         reinterpret_cast<std::uintptr_t>(image.base);
                     if (nearby_vtable < nearby_image_begin ||
                         nearby_vtable >=
-                            nearby_image_begin + kExpectedImageSize) {
+                            nearby_image_begin + g_profile.image_size) {
                         continue;
                     }
 
-                    if (offset < kYearOffset ||
-                        offset - kYearOffset + kGameStateReadSize > bytes_read) {
+                    if (offset < g_profile.year_offset ||
+                        offset - g_profile.year_offset + state_size >
+                            bytes_read) {
                         continue;
                     }
 
                     const std::uintptr_t year_address =
                         chunk_begin + offset;
-                    if (year_address < region_begin + kYearOffset) continue;
+                    if (year_address <
+                        region_begin + g_profile.year_offset) {
+                        continue;
+                    }
                     const auto candidate_address = reinterpret_cast<std::uint8_t*>(
-                        year_address - kYearOffset);
+                        year_address - g_profile.year_offset);
                     if (reinterpret_cast<std::uintptr_t>(candidate_address) +
-                            kGameStateReadSize > region_end) {
+                            state_size > region_end) {
                         continue;
                     }
 
-                    std::uint8_t state_buffer[kGameStateReadSize]{};
-                    std::memcpy(state_buffer,
-                                chunk + offset - kYearOffset,
-                                sizeof(state_buffer));
+                    std::array<std::uint8_t, kMaxGameStateReadSize>
+                        state_buffer{};
+                    std::memcpy(state_buffer.data(),
+                                chunk + offset - g_profile.year_offset,
+                                state_size);
                     Snapshot snapshot{};
-                    if (candidate_game_state(image, state_buffer, snapshot)) {
-                        std::uint8_t verified_buffer[kGameStateReadSize]{};
+                    if (candidate_game_state(image, state_buffer.data(),
+                                             snapshot)) {
+                        std::array<std::uint8_t, kMaxGameStateReadSize>
+                            verified_buffer{};
                         SIZE_T verified_read = 0;
                         if (ReadProcessMemory(
                                 GetCurrentProcess(), candidate_address,
-                                verified_buffer, sizeof(verified_buffer),
+                                verified_buffer.data(), state_size,
                                 &verified_read) &&
-                            verified_read == sizeof(verified_buffer)) {
+                            verified_read == state_size) {
                             Snapshot verified{};
-                            read_snapshot_fields(verified_buffer, verified);
+                            read_snapshot_fields(verified_buffer.data(),
+                                                 verified);
                             if ((verified.cache_matches_fixed_calendar ||
                                  verified.cache_matches_leap_calendar) &&
                                 cache_shape_valid(verified)) {
@@ -750,12 +1061,13 @@ void log_snapshot(void* game_state, const Snapshot& snapshot) {
 std::int32_t __fastcall LeapMonthIndex(void* date_object) {
     hoirc::GregorianDate date{};
     if (decode_current_leap_date(
-            read_u32(date_object, kObjectEncodedOffset), date)) {
+            read_u32(date_object, g_profile.object_encoded_offset), date)) {
         return date.month - 1;
     }
 
     Snapshot fixed{};
-    fixed.encoded = read_u32(date_object, kObjectEncodedOffset);
+    fixed.encoded =
+        read_u32(date_object, g_profile.object_encoded_offset);
     decode_fixed_calendar(fixed);
     return fixed.fixed_month0;
 }
@@ -763,19 +1075,23 @@ std::int32_t __fastcall LeapMonthIndex(void* date_object) {
 std::int32_t __fastcall LeapDayOfMonth(void* date_object) {
     hoirc::GregorianDate date{};
     if (decode_current_leap_date(
-            read_u32(date_object, kObjectEncodedOffset), date)) {
+            read_u32(date_object, g_profile.object_encoded_offset), date)) {
         return date.day - 1;
     }
 
     Snapshot fixed{};
-    fixed.encoded = read_u32(date_object, kObjectEncodedOffset);
+    fixed.encoded =
+        read_u32(date_object, g_profile.object_encoded_offset);
     decode_fixed_calendar(fixed);
     return fixed.fixed_day0;
 }
 
 bool apply_leap_cache(void* game_state) {
-    if (!readable_range(game_state, kGameStateReadSize)) return false;
-    const std::uint32_t encoded = read_u32(game_state, kEncodedDateOffset);
+    if (!readable_range(game_state, g_profile.game_state_read_size)) {
+        return false;
+    }
+    const std::uint32_t encoded =
+        read_u32(game_state, g_profile.encoded_date_offset);
     Snapshot engine_snapshot{};
     engine_snapshot.encoded = encoded;
     decode_fixed_calendar(engine_snapshot);
@@ -795,16 +1111,20 @@ bool apply_leap_cache(void* game_state) {
     const auto day_of_year =
         hoirc::day_index_from_date(date) -
         hoirc::day_index_from_date(january_first);
-    write_u32(game_state, kYearOffset, static_cast<std::uint32_t>(date.year));
+    write_u32(game_state, g_profile.year_offset,
+              static_cast<std::uint32_t>(date.year));
     write_u32(
-        game_state, kMonthLengthOffset,
+        game_state, g_profile.month_length_offset,
         static_cast<std::uint32_t>(hoirc::days_in_month(date.year, date.month)));
     write_u32(
-        game_state, kDayOffset, static_cast<std::uint32_t>(date.day - 1));
+        game_state, g_profile.day_offset,
+        static_cast<std::uint32_t>(date.day - 1));
     write_u32(
-        game_state, kDayYearOffset, static_cast<std::uint32_t>(day_of_year));
+        game_state, g_profile.day_year_offset,
+        static_cast<std::uint32_t>(day_of_year));
     write_u32(
-        game_state, kMonthOffset, static_cast<std::uint32_t>(date.month - 1));
+        game_state, g_profile.month_offset,
+        static_cast<std::uint32_t>(date.month - 1));
     return true;
 }
 
@@ -834,12 +1154,14 @@ bool install_jump_hook(std::uint8_t* target, void* detour,
 }
 
 bool install_calendar_conversion_hooks(const ModuleInfo& image) {
-    g_day_of_month_target = image.base + kDayOfMonthFunctionRva;
-    g_month_index_target = image.base + kMonthIndexFunctionRva;
-    if (std::memcmp(g_day_of_month_target, kDayOfMonthPrologue.data(),
-                    kDayOfMonthPrologue.size()) != 0 ||
-        std::memcmp(g_month_index_target, kMonthIndexPrologue.data(),
-                    kMonthIndexPrologue.size()) != 0) {
+    g_day_of_month_target = image.base + g_profile.day_getter_rva;
+    g_month_index_target = image.base + g_profile.month_getter_rva;
+    if (std::memcmp(g_day_of_month_target,
+                    g_profile.day_getter_prologue.data(),
+                    kGetterPrologueLength) != 0 ||
+        std::memcmp(g_month_index_target,
+                    g_profile.month_getter_prologue.data(),
+                    kGetterPrologueLength) != 0) {
         g_day_of_month_target = nullptr;
         g_month_index_target = nullptr;
         return false;
@@ -900,7 +1222,8 @@ void __fastcall DetourHourlyTick(void* game_state) {
                 log_line(
                     "experimental_leap_installed_after_first_tick "
                     "day_rva=0x%08lX month_rva=0x%08lX",
-                    kDayOfMonthFunctionRva, kMonthIndexFunctionRva);
+                    g_profile.day_getter_rva,
+                    g_profile.month_getter_rva);
             } else {
                 g_leap_enabled.store(false, std::memory_order_release);
                 log_line(
@@ -959,8 +1282,11 @@ void __fastcall DetourHourlyTick(void* game_state) {
             if (before_ok && before.object_encoded == before.encoded &&
                 after.object_encoded == after.encoded && sample == 1) {
                 log_line(
-                    "note=encoded and date_object+0x8 both resolve to ptr+0x468; "
-                    "equality is structural, not independent verification");
+                    "note=encoded and date_object+0x%X both resolve to "
+                    "ptr+0x%X; equality is structural, not independent "
+                    "verification",
+                    g_profile.object_encoded_offset,
+                    g_profile.encoded_date_offset);
             }
         }
         if (sample % 720 == 0) {
@@ -982,7 +1308,9 @@ void __fastcall DetourHourlyTick(void* game_state) {
 
 bool install_inline_hook(const ModuleInfo& image, const HookInfo& info) {
     std::uint8_t* target = image.base + info.hourly_tick_rva;
-    if (std::memcmp(target, kExpectedPrologue.data(), kPatchLength) != 0) {
+    const std::size_t patch_length = g_profile.patch_length;
+    if (std::memcmp(target, g_profile.hourly_prologue.data(),
+                    patch_length) != 0) {
         return false;
     }
 
@@ -990,17 +1318,17 @@ bool install_inline_hook(const ModuleInfo& image, const HookInfo& info) {
         nullptr, 64, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE));
     if (!g_trampoline) return false;
 
-    std::memcpy(g_original_bytes.data(), target, kPatchLength);
-    std::memcpy(g_trampoline, target, kPatchLength);
+    std::memcpy(g_original_bytes.data(), target, patch_length);
+    std::memcpy(g_trampoline, target, patch_length);
 
-    std::uint8_t* return_jump = g_trampoline + kPatchLength;
+    std::uint8_t* return_jump = g_trampoline + patch_length;
     return_jump[0] = 0xFF;
     return_jump[1] = 0x25;
     *reinterpret_cast<std::int32_t*>(return_jump + 2) = 0;
     *reinterpret_cast<std::uintptr_t*>(return_jump + 6) =
-        reinterpret_cast<std::uintptr_t>(target + kPatchLength);
+        reinterpret_cast<std::uintptr_t>(target + patch_length);
 
-    std::array<std::uint8_t, kPatchLength> patch{};
+    std::array<std::uint8_t, kMaxPatchLength> patch{};
     patch.fill(0x90);
     patch[0] = 0xFF;
     patch[1] = 0x25;
@@ -1012,7 +1340,7 @@ bool install_inline_hook(const ModuleInfo& image, const HookInfo& info) {
     g_hook_target = target;
 
     DWORD old_protect = 0;
-    if (!VirtualProtect(target, kPatchLength,
+    if (!VirtualProtect(target, patch_length,
                         PAGE_EXECUTE_READWRITE, &old_protect)) {
         VirtualFree(g_trampoline, 0, MEM_RELEASE);
         g_trampoline = nullptr;
@@ -1021,11 +1349,11 @@ bool install_inline_hook(const ModuleInfo& image, const HookInfo& info) {
     }
 
     g_hook_active.store(true, std::memory_order_release);
-    std::memcpy(target, patch.data(), patch.size());
+    std::memcpy(target, patch.data(), patch_length);
 
     DWORD ignored = 0;
-    VirtualProtect(target, kPatchLength, old_protect, &ignored);
-    FlushInstructionCache(GetCurrentProcess(), target, kPatchLength);
+    VirtualProtect(target, patch_length, old_protect, &ignored);
+    FlushInstructionCache(GetCurrentProcess(), target, patch_length);
     FlushInstructionCache(GetCurrentProcess(), g_trampoline, 64);
     return true;
 }
@@ -1035,13 +1363,15 @@ void remove_inline_hook() {
     g_shutting_down.store(true, std::memory_order_release);
     if (!g_hook_target) return;
 
+    const std::size_t patch_length = g_profile.patch_length;
     DWORD old_protect = 0;
-    if (VirtualProtect(g_hook_target, kPatchLength,
+    if (VirtualProtect(g_hook_target, patch_length,
                        PAGE_EXECUTE_READWRITE, &old_protect)) {
-        std::memcpy(g_hook_target, g_original_bytes.data(), kPatchLength);
+        std::memcpy(g_hook_target, g_original_bytes.data(), patch_length);
         DWORD ignored = 0;
-        VirtualProtect(g_hook_target, kPatchLength, old_protect, &ignored);
-        FlushInstructionCache(GetCurrentProcess(), g_hook_target, kPatchLength);
+        VirtualProtect(g_hook_target, patch_length, old_protect, &ignored);
+        FlushInstructionCache(GetCurrentProcess(), g_hook_target,
+                              patch_length);
     }
 }
 
@@ -1061,6 +1391,8 @@ bool open_log() {
 }
 
 bool experimental_leap_requested() {
+    if (!g_profile.leap_writes_allowed()) return false;
+
     char path[MAX_PATH]{};
     if (!host_path(path, static_cast<DWORD>(std::size(path)))) return false;
     char* slash = std::strrchr(path, '\\');
@@ -1141,13 +1473,30 @@ DWORD WINAPI initialize_probe(void*) {
         return 1;
     }
 
-    log_line("probe_version=7 read_only=1 expected_size=%lu expected_checksum=0x%08lX",
-             kExpectedImageSize, kExpectedChecksum);
+    log_line("probe_version=8 read_only=1 profile_runtime=1");
     if (!is_hoi4_host()) {
         log_line("inactive_host");
         SetEvent(g_init_event);
         return 0;
     }
+
+    std::string profile_error;
+    if (!load_build_profile(g_profile, profile_error)) {
+        log_line("profile_load_failed reason=%s", profile_error.c_str());
+        SetEvent(g_init_event);
+        return 0;
+    }
+    const char* profile_status =
+        g_profile.status == ProfileStatus::verified ? "verified" :
+        (g_profile.status == ProfileStatus::candidate ? "candidate" :
+         "compiled");
+    log_line(
+        "profile_loaded status=%s sha256=%s version=%s expected_size=%lu "
+        "expected_checksum=0x%08lX hourly_rva=0x%08lX patch_length=%zu",
+        profile_status, g_profile.sha256.c_str(),
+        g_profile.version.c_str(), g_profile.image_size,
+        g_profile.pe_checksum, g_profile.hourly_tick_rva,
+        g_profile.patch_length);
 
     if (!parse_module(GetModuleHandleA(nullptr), g_module_info)) {
         log_line("pe_parse_failed");
@@ -1157,9 +1506,9 @@ DWORD WINAPI initialize_probe(void*) {
     if (!validate_fingerprint(g_module_info)) {
         log_line("unsupported_build: expected_size=%lu actual_size=0x%08lX "
                  "expected_checksum=0x%08lX actual_checksum=0x%08lX",
-                 kExpectedImageSize,
+                 g_profile.image_size,
                  g_module_info.nt->OptionalHeader.SizeOfImage,
-                 kExpectedChecksum,
+                 g_profile.pe_checksum,
                  g_module_info.nt->OptionalHeader.CheckSum);
         SetEvent(g_init_event);
         return 0;
@@ -1168,7 +1517,7 @@ DWORD WINAPI initialize_probe(void*) {
     HookInfo hook{};
     if (!resolve_hook(g_module_info, hook)) {
         log_line("hook_signature_resolution_failed expected_rva=0x%08lX",
-                 kExpectedHourlyTickRva);
+                 g_profile.hourly_tick_rva);
         SetEvent(g_init_event);
         return 0;
     }
@@ -1183,7 +1532,7 @@ DWORD WINAPI initialize_probe(void*) {
 
     log_line("hourly_hook_installed patch_address=%p patch_length=%zu "
              "note=read_only calendar writes disabled",
-             g_hook_target, kPatchLength);
+             g_hook_target, g_profile.patch_length);
 
     const bool leap_requested = experimental_leap_requested();
     g_leap_enabled.store(leap_requested, std::memory_order_release);
@@ -1191,7 +1540,9 @@ DWORD WINAPI initialize_probe(void*) {
         log_line(
             "experimental_leap_deferred_until_first_tick "
             "day_rva=0x%08lX month_rva=0x%08lX",
-            kDayOfMonthFunctionRva, kMonthIndexFunctionRva);
+            g_profile.day_getter_rva, g_profile.month_getter_rva);
+    } else if (g_profile.status == ProfileStatus::candidate) {
+        log_line("candidate_profile_read_only=1 leap_writes_disabled=1");
     }
 
     if (paused_scan_requested()) {

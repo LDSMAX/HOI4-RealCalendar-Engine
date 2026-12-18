@@ -36,7 +36,10 @@ probe-specific notes.
 
 ## Supported build
 
-The launcher and probe intentionally fail closed on other executable builds.
+The built-in profiles and legacy fixed-build launcher fail closed on other
+executables. The new offline manager can scan an unknown build, store a
+read-only candidate profile, and promote it only after continuous runtime
+validation.
 
 | Item | Verified value |
 |---|---|
@@ -57,17 +60,26 @@ Updating HOI4 can change function addresses and invalidate the probe.
 - Steam installation of Hearts of Iron IV
 - The game must be closed while installing or removing the probe
 
-### Enable the calendar version
+### Automatic detection and persistent profiles (recommended)
 
 Double-click:
 
 ```text
-play-hoi4-real-calendar.bat
+manage-hoi4-real-calendar.bat
 ```
 
-The script detects the Steam installation, verifies the executable hash,
-installs or updates the runtime DLLs, enables the experimental calendar mode,
-and starts HOI4 through Steam.
+The offline manager computes the current executable fingerprint, reuses
+verified profiles, and scans unknown hotfixes using local PE and machine-code
+analysis. An unknown build becomes a read-only `candidate`; it is promoted to
+`verified` only after at least 24 runtime samples including a day rollover pass.
+See [manager/README.md](manager/README.md) for commands, storage, and safety
+boundaries.
+
+### Legacy fixed-build launcher
+
+`play-hoi4-real-calendar.bat` remains available for the compiled default build.
+It does not scan unknown hashes and still fails closed after an unsupported
+update.
 
 For a non-default Steam library:
 

@@ -1,6 +1,8 @@
 # Build outputs
 build/
 runtime_probe/build/
+manager/bin/
+manager/obj/
 
 # Native and compiler artifacts
 *.dll
