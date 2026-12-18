@@ -15,7 +15,7 @@ namespace {
 // Supported HOI4 build. All offsets below are deliberately scoped to this
 // fingerprint; a game update must fail closed rather than guess.
 constexpr DWORD kExpectedImageSize = 0x038B5000;
-constexpr DWORD kExpectedChecksum = 0x035FB905;
+constexpr DWORD kExpectedChecksum = 0x036093BA;
 constexpr LONG64 kExpectedFileSize = 56600184;
 constexpr std::uint32_t kExpectedHourlyTickRva = 0x1F3890;
 constexpr std::uint32_t kDayOfMonthFunctionRva = 0x17F710;
@@ -1141,7 +1141,7 @@ DWORD WINAPI initialize_probe(void*) {
         return 1;
     }
 
-    log_line("probe_version=6 read_only=1 expected_size=%lu expected_checksum=0x%08lX",
+    log_line("probe_version=7 read_only=1 expected_size=%lu expected_checksum=0x%08lX",
              kExpectedImageSize, kExpectedChecksum);
     if (!is_hoi4_host()) {
         log_line("inactive_host");

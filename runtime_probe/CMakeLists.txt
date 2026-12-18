@@ -21,12 +21,23 @@ if(MINGW)
     )
 endif()
 
-add_library(version SHARED proxy/version_proxy.cpp proxy/version_proxy.def)
+add_library(version SHARED proxy/version_proxy.cpp)
 set_target_properties(version PROPERTIES
     PREFIX ""
 )
 if(MINGW)
+    # Passing a .def file through an absolute path containing non-ASCII
+    # directories can be mangled by the MinGW linker driver. Link against a
+    # build-local copy using a relative name instead.
+    configure_file(
+        proxy/version_proxy.def
+        "${CMAKE_CURRENT_BINARY_DIR}/version_proxy.def"
+        COPYONLY
+    )
+    target_link_options(version PRIVATE "version_proxy.def")
     target_link_options(version PRIVATE
         -static -static-libgcc -static-libstdc++
     )
+else()
+    target_sources(version PRIVATE proxy/version_proxy.def)
 endif()

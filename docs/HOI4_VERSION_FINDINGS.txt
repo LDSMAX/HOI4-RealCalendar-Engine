@@ -1,10 +1,10 @@
 HOI4 Real Calendar Engine - Offline Findings
 
 Target binary: D:\Steam\steamapps\common\Hearts of Iron IV\hoi4.exe
-HOI4 version: Operation Postern v1.20.2.0.25c1
-Steam build: 27269202
+HOI4 version: Operation Postern v1.20.2.1.0f3f
+Steam build: 27391996
 Binary size: 56600184 bytes
-Binary SHA-256: 7C0BE4EABF7DFF4B9F0196850587325668F383180AE27A6D50623CE307683ECF
+Binary SHA-256: D4584FDAF6593CA08696715C8FB773A87BDE28727C92B6B7F796C9B01AAB16FE
 
 Confirmed symbols:
 - Hourly tick on: file 0x27A9E50, RVA 0x27AB650

@@ -21,7 +21,7 @@ if (Get-Process hoi4 -ErrorAction SilentlyContinue) {
     throw "Close Hearts of Iron IV before installing the probe."
 }
 
-$expectedGameHash = "7C0BE4EABF7DFF4B9F0196850587325668F383180AE27A6D50623CE307683ECF"
+$expectedGameHash = "D4584FDAF6593CA08696715C8FB773A87BDE28727C92B6B7F796C9B01AAB16FE"
 $gameHash = Get-Sha256Hex $gameExe
 if ($gameHash -ne $expectedGameHash) {
     throw "Unsupported hoi4.exe. Expected $expectedGameHash, got $gameHash."

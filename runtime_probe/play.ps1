@@ -13,7 +13,7 @@ $gamePath = $GamePath
 $buildDir = Join-Path $probeRoot "build"
 $sourceVersion = Join-Path $buildDir "version.dll"
 $sourceProbe = Join-Path $buildDir "hoi4_real_calendar_probe.dll"
-$expectedGameHash = "7C0BE4EABF7DFF4B9F0196850587325668F383180AE27A6D50623CE307683ECF"
+$expectedGameHash = "D4584FDAF6593CA08696715C8FB773A87BDE28727C92B6B7F796C9B01AAB16FE"
 
 function Normalize-DirectoryPath([string]$Path) {
     if ([string]::IsNullOrWhiteSpace($Path)) {

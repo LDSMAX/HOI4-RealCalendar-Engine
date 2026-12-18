@@ -3,7 +3,7 @@
 ## 当前二进制标识
 
 - 文件：`hoi4.exe`
-- 版本：Operation Postern v1.20.2.0.25c1
+- 版本：Operation Postern v1.20.2.1.0f3f
 - 大小：56,600,184 字节
 - 发现的日期 RTTI：`CGregorianDate`、`CDate`、`CHourlyTickCommand`
 - 运行中的真实行为：从 2 月 28 日直接跳到 3 月 1 日

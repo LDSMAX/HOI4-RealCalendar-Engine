@@ -41,10 +41,10 @@ The launcher and probe intentionally fail closed on other executable builds.
 | Item | Verified value |
 |---|---|
 | Platform | Windows x64, Steam version |
-| Game | Operation Postern v1.20.2.0.25c1 |
+| Game | Operation Postern v1.20.2.1.0f3f |
 | `hoi4.exe` size | `56,600,184` bytes |
-| SHA-256 | `7C0BE4EABF7DFF4B9F0196850587325668F383180AE27A6D50623CE307683ECF` |
-| PE checksum | `0x035FB905` |
+| SHA-256 | `D4584FDAF6593CA08696715C8FB773A87BDE28727C92B6B7F796C9B01AAB16FE` |
+| PE checksum | `0x036093BA` |
 | PE image size | `0x038B5000` |
 
 Updating HOI4 can change function addresses and invalidate the probe.
@@ -142,7 +142,7 @@ The probe log is written here:
 Useful markers:
 
 ```text
-probe_version=6
+probe_version=7
 hourly_hook_installed
 experimental_leap_deferred_until_first_tick
 experimental_leap_installed_after_first_tick

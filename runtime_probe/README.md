@@ -8,16 +8,17 @@
 - 日志记录候选日期编码和派生偏移
 - 已完成连续小时和跨日进位运行期验证
 - 提供默认关闭的实验性闰日模式
-- 当前已验证 `v1.20.2.0.25c1`（Steam build `27269202`）
+- 当前已验证 `v1.20.2.1.0f3f`（Steam build `27391996`）
 
-2026-12-13 的当前版本运行验证从 `2000-03-01` 连续推进到
-`2000-03-24`，未出现缓存形状错误、getter 安装失败或入口检测到的小时
-序列违规。存档恢复和所有内联日期路径仍未完成全面验证。
+2026-12-18 的无 Mod 快速开局从 `1936-01-01 12:00` 连续推进到
+`1936-01-03 00:00`，记录 37 个样本，未出现缓存形状错误、getter 安装
+失败、入口检测到的小时序列违规或连续样本断点。存档恢复和所有内联日期
+路径仍未完成全面验证。
 
 ## 构建
 
 ```powershell
-cd C:\Users\Administrator\Desktop\HOI4-RealCalendar-Engine\runtime_probe
+cd "<项目目录>\runtime_probe"
 cmake -S . -B build -G Ninja
 cmake --build build
 ```
@@ -80,7 +81,7 @@ Result: calendar structure and continuous hourly progression VERIFIED.
 .\set_leap_mode.ps1 -Disable
 ```
 
-该模式在当前 `v1.20.2.0.25c1` 中 Hook `0x0017F710` 和
+该模式在当前 `v1.20.2.1.0f3f` 中 Hook `0x0017F710` 和
 `0x0017FAA0`，在旧 `v1.20.1.0.0fd1` 中对应 `0x0017F4F0` 和
 `0x0017F880`，并同步游戏状态中的日期缓存，但不修改绝对日期 raw 值。已验证：
 

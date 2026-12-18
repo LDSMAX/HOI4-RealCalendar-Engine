@@ -37,10 +37,10 @@ HOI4 Real Calendar Engine 是一个面向 Windows x64 的钢铁雄心4原生运�
 | 项目 | 已验证值 |
 |---|---|
 | 平台 | Windows x64，Steam 版 |
-| 游戏版本 | Operation Postern v1.20.2.0.25c1 |
+| 游戏版本 | Operation Postern v1.20.2.1.0f3f |
 | `hoi4.exe` 大小 | `56,600,184` 字节 |
-| SHA-256 | `7C0BE4EABF7DFF4B9F0196850587325668F383180AE27A6D50623CE307683ECF` |
-| PE 校验和 | `0x035FB905` |
+| SHA-256 | `D4584FDAF6593CA08696715C8FB773A87BDE28727C92B6B7F796C9B01AAB16FE` |
+| PE 校验和 | `0x036093BA` |
 | PE 映像大小 | `0x038B5000` |
 
 HOI4 更新后函数地址和机器码可能变化，必须重新定位和验证。
@@ -145,7 +145,7 @@ hoi4_real_calendar_probe.log
 当前 probe 版本可关注以下日志标记：
 
 ```text
-probe_version=6
+probe_version=7
 hourly_hook_installed
 experimental_leap_deferred_until_first_tick
 experimental_leap_installed_after_first_tick
