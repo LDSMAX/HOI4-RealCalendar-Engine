@@ -24,6 +24,7 @@ internal static class Program
                 "scan" => Scan(options, store),
                 "install" => Install(options, store, launch: false),
                 "verify" => Verify(options, store),
+                "restore" => Restore(options),
                 "manage" => Manage(options, store),
                 _ => throw new ManagerException(
                     $"Unknown command '{command}'. Use help."),
@@ -119,8 +120,16 @@ internal static class Program
         if (string.Equals(context.Profile.Status, "verified",
                           StringComparison.OrdinalIgnoreCase))
         {
-            Console.WriteLine("Profile is already verified.");
-            return 0;
+            var logPath = Path.Combine(
+                context.GameRoot, "hoi4_real_calendar_probe.log");
+            var verification = ProbeLogAnalyzer.Analyze(
+                logPath, context.Profile, out var message);
+            Console.WriteLine("Runtime verification: " + message);
+            Console.WriteLine(
+                verification is null
+                    ? "Profile remains verified, but the latest log is incomplete."
+                    : "Profile is already verified and the latest log passed.");
+            return verification is null ? 2 : 0;
         }
         return VerifyCandidate(context.GameRoot, context.Profile, store)
             ? 0
@@ -160,6 +169,14 @@ internal static class Program
             $"Active profile file: {(File.Exists(installed) ? installed : "not installed")}");
         Console.WriteLine(
             $"Game running: {(Process.GetProcessesByName("hoi4").Length > 0 ? "yes" : "no")}");
+        return 0;
+    }
+
+    private static int Restore(Options options)
+    {
+        var gameRoot = GameLocator.Find(options.Game);
+        RuntimeInstaller.Restore(gameRoot);
+        Console.WriteLine("HOIRC probe removed; the original game launch path is restored.");
         return 0;
     }
 
@@ -346,6 +363,7 @@ internal static class Program
               hoirc_manager status [--game PATH]
               hoirc_manager scan [--game PATH] [--exe PATH]
               hoirc_manager verify [--game PATH]
+              hoirc_manager restore [--game PATH]
 
             Options:
               --game PATH   HOI4 game directory or hoi4.exe

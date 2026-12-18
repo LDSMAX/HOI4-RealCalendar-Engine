@@ -266,6 +266,72 @@ internal static class RuntimeInstaller
             new UTF8Encoding(false));
     }
 
+    public static void Restore(string gameRoot)
+    {
+        if (Process.GetProcessesByName("hoi4").Length > 0)
+        {
+            throw new ManagerException(
+                "Close Hearts of Iron IV before restoring the original game.");
+        }
+        var stateDir = Path.Combine(gameRoot, ".hoirc");
+        var manifestPath = Path.Combine(stateDir, "install.json");
+        var targetVersion = Path.Combine(gameRoot, "version.dll");
+        var targetProbe = Path.Combine(
+            gameRoot, "plugins", "hoi4_real_calendar_probe.dll");
+        var backupVersion = Path.Combine(
+            stateDir, "version.dll.original");
+
+        if (!File.Exists(manifestPath))
+        {
+            if (!File.Exists(targetVersion) &&
+                !File.Exists(targetProbe))
+            {
+                Console.WriteLine("Game is already using the original launch path.");
+                return;
+            }
+            throw new ManagerException(
+                "HOIRC files exist without .hoirc\\install.json; " +
+                "refusing to delete an unverified version.dll.");
+        }
+
+        using var manifest = JsonDocument.Parse(
+            File.ReadAllText(manifestPath));
+        var expectedVersionHash =
+            manifest.RootElement.TryGetProperty(
+                "version_sha256", out var versionHash)
+                ? versionHash.GetString()
+                : null;
+        if (File.Exists(targetVersion))
+        {
+            if (string.Equals(
+                    HashFile(targetVersion), expectedVersionHash,
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                File.Delete(targetVersion);
+            }
+            else
+            {
+                Console.Error.WriteLine(
+                    "warning: version.dll changed after installation; preserving it.");
+            }
+        }
+        if (File.Exists(backupVersion))
+        {
+            File.Copy(backupVersion, targetVersion, true);
+            Console.WriteLine("Restored the pre-existing third-party version.dll.");
+        }
+        if (File.Exists(targetProbe)) File.Delete(targetProbe);
+        File.Delete(Path.Combine(gameRoot, "hoirc_enable_leap.flag"));
+        File.Delete(Path.Combine(gameRoot, "hoirc_enable_paused_scan.flag"));
+        File.Delete(Path.Combine(stateDir, "active_profile.ini"));
+        File.Delete(manifestPath);
+        if (Directory.Exists(stateDir) &&
+            !Directory.EnumerateFileSystemEntries(stateDir).Any())
+        {
+            Directory.Delete(stateDir);
+        }
+    }
+
     private static string HashFile(string path) =>
         Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path)));
 }
@@ -289,7 +355,18 @@ internal static class ProbeLogAnalyzer
             message = "probe log not found";
             return null;
         }
-        var lines = File.ReadAllLines(logPath);
+        var lines = new List<string>();
+        using (var stream = new FileStream(
+                   logPath, FileMode.Open, FileAccess.Read,
+                   FileShare.ReadWrite | FileShare.Delete))
+        using (var reader = new StreamReader(
+                   stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true))
+        {
+            while (reader.ReadLine() is { } line)
+            {
+                lines.Add(line);
+            }
+        }
         if (lines.Any(line =>
                 line.Contains("unsupported_build", StringComparison.Ordinal) ||
                 line.Contains("profile_load_failed", StringComparison.Ordinal) ||

@@ -3,6 +3,7 @@ build/
 runtime_probe/build/
 manager/bin/
 manager/obj/
+manager/dist/
 
 # Native and compiler artifacts
 *.dll

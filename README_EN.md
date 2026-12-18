@@ -36,10 +36,9 @@ probe-specific notes.
 
 ## Supported build
 
-The built-in profiles and legacy fixed-build launcher fail closed on other
-executables. The new offline manager can scan an unknown build, store a
-read-only candidate profile, and promote it only after continuous runtime
-validation.
+The single `play-hoi4-real-calendar.bat` entry point now calls the offline
+manager. Built-in profiles fail closed; unknown builds are scanned locally,
+stored as read-only candidates, and promoted only after runtime validation.
 
 | Item | Verified value |
 |---|---|
@@ -65,7 +64,7 @@ Updating HOI4 can change function addresses and invalidate the probe.
 Double-click:
 
 ```text
-manage-hoi4-real-calendar.bat
+play-hoi4-real-calendar.bat
 ```
 
 The offline manager computes the current executable fingerprint, reuses
@@ -75,22 +74,16 @@ analysis. An unknown build becomes a read-only `candidate`; it is promoted to
 See [manager/README.md](manager/README.md) for commands, storage, and safety
 boundaries.
 
-### Legacy fixed-build launcher
-
-`play-hoi4-real-calendar.bat` remains available for the compiled default build.
-It does not scan unknown hashes and still fails closed after an unsupported
-update.
-
 For a non-default Steam library:
 
 ```powershell
-.\play-hoi4-real-calendar.bat -GamePath "D:\Steam\steamapps\common\Hearts of Iron IV"
+.\play-hoi4-real-calendar.bat --game "D:\Steam\steamapps\common\Hearts of Iron IV"
 ```
 
 Check the environment without installing or launching:
 
 ```powershell
-.\runtime_probe\play.ps1 -CheckOnly
+.\play-hoi4-real-calendar.bat status
 ```
 
 ### Restore vanilla behavior
@@ -101,8 +94,8 @@ Double-click:
 switch-to-vanilla.bat
 ```
 
-This removes the local proxy and probe DLL, clears experimental flags, and
-returns the game installation to normal Steam launching.
+This calls the manager's `restore` command, removing the proxy, probe, active
+profile, and experimental flags.
 
 Running HOI4 from Steam after enabling the probe still uses the probe. Steam
 launching does not bypass a `version.dll` already installed in the game folder.
@@ -154,7 +147,7 @@ The probe log is written here:
 Useful markers:
 
 ```text
-probe_version=7
+probe_version=8
 hourly_hook_installed
 experimental_leap_deferred_until_first_tick
 experimental_leap_installed_after_first_tick
@@ -162,11 +155,10 @@ leap_anchor_set
 leap_cache_match=1
 ```
 
-Analyze a log:
+Analyze the latest log:
 
 ```powershell
-.\runtime_probe\analyze_log.ps1 `
-  -LogPath "D:\Steam\steamapps\common\Hearts of Iron IV\hoi4_real_calendar_probe.log"
+.\play-hoi4-real-calendar.bat verify
 ```
 
 ## Building

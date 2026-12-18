@@ -7,7 +7,7 @@ C++ 常量。
 
 ## 快速使用
 
-双击项目根目录的 `manage-hoi4-real-calendar.bat`。
+双击项目根目录的 `play-hoi4-real-calendar.bat`。
 
 典型流程：
 
@@ -21,6 +21,15 @@ C++ 常量。
 6. 管理器等待游戏退出后分析 probe 日志；至少 24 个样本、连续 raw
    小时、至少一次跨日且无违规时，自动提升为 `verified`。
 
+同一个 bat 也接受管理器子命令：
+
+```text
+play-hoi4-real-calendar.bat status
+play-hoi4-real-calendar.bat scan
+play-hoi4-real-calendar.bat verify
+play-hoi4-real-calendar.bat restore
+```
+
 ## 命令行
 
 ```text
@@ -29,6 +38,7 @@ hoirc_manager install [--game PATH] [--force]
 hoirc_manager status  [--game PATH]
 hoirc_manager scan    [--game PATH] [--exe PATH]
 hoirc_manager verify  [--game PATH]
+hoirc_manager restore [--game PATH]
 ```
 
 开发与离线测试参数：

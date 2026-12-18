@@ -7,5 +7,9 @@
     <AssemblyName>hoirc_manager</AssemblyName>
     <RootNamespace>HoircManager</RootNamespace>
     <InvariantGlobalization>true</InvariantGlobalization>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
   </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="*.cs" />
+  </ItemGroup>
 </Project>

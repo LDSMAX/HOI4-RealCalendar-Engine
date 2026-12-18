@@ -61,7 +61,7 @@ internal sealed class ProfileStore
     }
 
     private static bool LooksLikeRepository(string path) =>
-        File.Exists(Path.Combine(path, "runtime_probe", "play.ps1")) &&
+        File.Exists(Path.Combine(path, "runtime_probe", "CMakeLists.txt")) &&
         Directory.Exists(Path.Combine(path, "manager"));
 
     public BuildProfile? FindVerifiedMatch(PeImage image, out string? reason)

@@ -32,9 +32,9 @@ HOI4 Real Calendar Engine 是一个面向 Windows x64 的钢铁雄心4原生运�
 
 ## 已验证游戏版本
 
-内置画像和传统固定版本启动器会主动失败关闭。新的离线管理器可以在不联网的
-情况下扫描未知版本：匹配成功时先生成只读候选画像，只有运行期连续小时与
-跨日验证通过后才会持久化为已验证版本。
+唯一启动入口 `play-hoi4-real-calendar.bat` 已直接连接离线管理器。内置画像
+会主动校验；未知版本在不联网的情况下扫描，先生成只读候选画像，只有运行期
+连续小时与跨日验证通过后才会持久化为已验证版本。
 
 | 项目 | 已验证值 |
 |---|---|
@@ -56,12 +56,12 @@ HOI4 更新后函数地址和机器码可能变化，必须重新定位和验证
 - 安装或移除 probe 时必须关闭游戏
 - 第一次测试建议使用新存档，不要直接使用铁人或重要存档
 
-### 自动检测与版本画像（推荐）
+### 自动检测与启动
 
 双击仓库根目录的：
 
 ```text
-manage-hoi4-real-calendar.bat
+play-hoi4-real-calendar.bat
 ```
 
 离线管理器会自动：
@@ -78,27 +78,22 @@ manage-hoi4-real-calendar.bat
 管理器不访问网络。详细命令、画像位置与安全边界见
 [manager/README.md](manager/README.md)。
 
-### 传统固定版本启动器
-
-`play-hoi4-real-calendar.bat` 仍保留，用于直接启动已经写入内核默认值的
-固定版本。它不会自动生成新画像，遇到未知哈希会继续拒绝运行。
-
 如果 Steam 库检测失败，可显式传入游戏目录：
 
 ```powershell
-.\play-hoi4-real-calendar.bat -GamePath "D:\Steam\steamapps\common\Hearts of Iron IV"
+.\play-hoi4-real-calendar.bat --game "D:\Steam\steamapps\common\Hearts of Iron IV"
 ```
 
 只检查环境与安装状态，不安装、不启动：
 
 ```powershell
-.\runtime_probe\play.ps1 -CheckOnly
+.\play-hoi4-real-calendar.bat status
 ```
 
-重新构建 probe 后启动：
+扫描当前构建但不安装：
 
 ```powershell
-.\play-hoi4-real-calendar.bat -Rebuild
+.\play-hoi4-real-calendar.bat scan
 ```
 
 ### 切回原版
@@ -109,8 +104,8 @@ manage-hoi4-real-calendar.bat
 switch-to-vanilla.bat
 ```
 
-它会移除本地 `version.dll` 代理和 probe DLL，清理实验开关。完成后直接从
-Steam 正常启动即可。
+它现在直接调用管理器的 `restore` 命令，移除本地 `version.dll` 代理、
+probe、活动画像和实验开关。完成后直接从 Steam 正常启动即可。
 
 注意：一旦通过 bat 安装了代理，之后即使从 Steam 启动，游戏仍会加载日历版。
 “切回原版”必须执行卸载流程，不能只改变启动入口。
@@ -158,7 +153,7 @@ hoi4_real_calendar_probe.log
 当前 probe 版本可关注以下日志标记：
 
 ```text
-probe_version=7
+probe_version=8
 hourly_hook_installed
 experimental_leap_deferred_until_first_tick
 experimental_leap_installed_after_first_tick
@@ -166,11 +161,10 @@ leap_anchor_set
 leap_cache_match=1
 ```
 
-自动分析：
+分析最近一次运行日志：
 
 ```powershell
-.\runtime_probe\analyze_log.ps1 `
-  -LogPath "D:\Steam\steamapps\common\Hearts of Iron IV\hoi4_real_calendar_probe.log"
+.\play-hoi4-real-calendar.bat verify
 ```
 
 正常情况下应观察不到原始小时值断点，并能在跨越日界时看到日期连续进位。
